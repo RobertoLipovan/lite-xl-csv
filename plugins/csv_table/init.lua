@@ -3,6 +3,7 @@
 local core = require "core"
 local command = require "core.command"
 local DocView = require "core.docview"
+local StatusView = require "core.statusview"
 local keymap = require "core.keymap"
 local style = require "core.style"
 local View = require "core.view"
@@ -10,6 +11,98 @@ local csv = require "plugins.csv_table.csv"
 
 local TableView = View:extend()
 local separator_names = { [","] = "Comma", [";"] = "Semicolon", ["\t"] = "Tab" }
+local models = setmetatable({}, { __mode = "k" })
+local separators = setmetatable({}, { __mode = "k" })
+
+local dark_palette = {
+  {119, 211, 232}, {253, 185, 108}, {152, 215, 139}, {222, 169, 249},
+  {249, 151, 171}, {232, 214, 109}, {155, 180, 254}, {117, 218, 182}
+}
+local light_palette = {
+  {0, 99, 123}, {149, 66, 0}, {38, 111, 42}, {112, 55, 154},
+  {157, 37, 79}, {112, 92, 4}, {53, 79, 158}, {0, 110, 82}
+}
+
+local function column_palette()
+  local r, g, b = table.unpack(style.background)
+  return (r * 0.2126 + g * 0.7152 + b * 0.0722) < 150 and dark_palette or light_palette
+end
+
+local function preferred_separator(doc)
+  local name = (doc.filename or ""):lower()
+  if name:match("%.tsv$") then return "\t" end
+  if name:match("%.csv$") then return "," end
+end
+
+local function document_model(doc)
+  local lines, revision = doc.lines, doc:get_change_id()
+  local latest_change = doc.undo_stack[revision - 1]
+  local preferred, chosen = preferred_separator(doc), separators[doc]
+  local model = models[doc]
+  if model and model.lines == lines and model.revision == revision
+      and model.latest_change == latest_change and model.chosen == chosen
+      and model.preferred == preferred then
+    return model
+  end
+
+  local text = table.concat(lines)
+  local separator = chosen or csv.detect(text, preferred)
+  local rows, parse_error = csv.parse(text, separator)
+  local columns = 0
+  for _, row in ipairs(rows or {}) do columns = math.max(columns, #row) end
+
+  model = {
+    lines = lines, revision = revision, latest_change = latest_change,
+    chosen = chosen, preferred = preferred, separator = separator,
+    rows = rows or {}, columns = columns, parse_error = parse_error
+  }
+  models[doc] = model
+  return model
+end
+
+local draw_line_text = DocView.draw_line_text
+
+function DocView:draw_line_text(line, x, y)
+  if not preferred_separator(self.doc) then return draw_line_text(self, line, x, y) end
+  local model = document_model(self.doc)
+  if model.parse_error then return draw_line_text(self, line, x, y) end
+
+  if not model.line_offsets then
+    local offsets, position = {}, 1
+    for index, text in ipairs(model.lines) do
+      offsets[index] = position
+      position = position + #text
+    end
+    model.line_offsets = offsets
+  end
+
+  local text = model.lines[line]
+  local first = model.line_offsets[line]
+  local after = first + #text - 1
+  local font = self:get_font()
+  local _, indent_size = self.doc:get_indent_info()
+  font:set_tab_size(indent_size)
+  local vertical = y + self:get_line_text_y_offset()
+  local right = self.position.x + self.size.x
+  local palette = column_palette()
+  local position = first
+
+  local function draw(until_byte, color)
+    if until_byte > position and x < right then
+      x = renderer.draw_text(font, text:sub(position - first + 1, until_byte - first),
+        x, vertical, color)
+      position = until_byte
+    end
+  end
+
+  for column, field_start, field_end in csv.line_fields(model.rows, first, after) do
+    draw(field_start, style.text)
+    draw(field_end, palette[(column - 1) % #palette + 1])
+    if x >= right then break end
+  end
+  draw(after, style.text)
+  return self:get_line_height()
+end
 
 function TableView:new(doc)
   TableView.super.new(self)
@@ -30,24 +123,11 @@ end
 TableView.try_close = DocView.try_close
 
 function TableView:refresh()
-  local lines = self.doc.lines
-  local revision = self.doc:get_change_id()
-  local latest_change = self.doc.undo_stack[revision - 1]
-  if self.lines == lines and self.revision == revision and self.latest_change == latest_change
-      and self.previous_separator == self.chosen_separator then
-    return
-  end
-  self.lines, self.revision, self.latest_change = lines, revision, latest_change
-  self.previous_separator = self.chosen_separator
-  local text = table.concat(lines)
-  local name = (self.doc.filename or ""):lower()
-  local preferred = name:match("%.tsv$") and "\t" or ","
-  self.separator = self.chosen_separator or csv.detect(text, preferred)
-  local rows, parse_error = csv.parse(text, self.separator)
-  self.rows, self.parse_error = rows or {}, parse_error
-
-  self.columns = 0
-  for _, row in ipairs(self.rows) do self.columns = math.max(self.columns, #row) end
+  local model = document_model(self.doc)
+  if self.model == model then return end
+  self.model = model
+  self.rows, self.columns = model.rows, model.columns
+  self.separator, self.parse_error = model.separator, model.parse_error
   self.row = math.max(1, math.min(self.row, #self.rows))
   self.column = math.max(1, math.min(self.column, self.columns))
 end
@@ -103,6 +183,7 @@ function TableView:draw()
   local first_column = math.max(1, math.floor((scroll_x - gutter) / cell_width) + 1)
   local last_column = math.min(self.columns, math.ceil((scroll_x + self.size.x - gutter) / cell_width))
 
+  local palette = column_palette()
   for row = first_row, last_row do
     local top = y + (row - 1) * row_height
     local color = row % 2 == 0 and style.background2 or style.background
@@ -119,7 +200,7 @@ function TableView:draw()
       renderer.draw_rect(left, top, 1, row_height, style.background3)
       if cell then
         local label = cell.value:gsub("[\r\n\t]", " ")
-        draw_label(label, left, top, cell_width, row_height, style.text)
+        draw_label(label, left, top, cell_width, row_height, palette[(column - 1) % #palette + 1])
       end
     end
   end
@@ -200,7 +281,7 @@ function TableView:set_separator()
     end,
     submit = function(_, item)
       if not item then return end
-      self.chosen_separator = choices[item.text]
+      separators[self.doc] = choices[item.text]
       self:refresh()
     end
   })
@@ -209,9 +290,7 @@ end
 local function is_csv_document()
   local view = core.active_view
   if not view:is(DocView) then return false end
-  local name = view.doc.filename or ""
-  name = name:lower()
-  return name:match("%.csv$") ~= nil or name:match("%.tsv$") ~= nil, view
+  return preferred_separator(view.doc) ~= nil, view
 end
 
 command.add(is_csv_document, {
@@ -251,6 +330,22 @@ command.add(TableView, {
     node:add_view(DocView(table_view.doc))
   end
 })
+
+core.status_view:add_item {
+  name = "csv:toggle-view",
+  alignment = StatusView.Item.LEFT,
+  position = 1,
+  predicate = function()
+    return core.active_view:is(TableView) or is_csv_document()
+  end,
+  get_item = function()
+    return { style.accent, core.active_view:is(TableView) and "Ver texto" or "Ver tabla" }
+  end,
+  command = function(button)
+    if button ~= "left" then return end
+    command.perform(core.active_view:is(TableView) and "csv:open-source" or "csv:open-table")
+  end
+}
 
 keymap.add {
   ["up"] = "csv:move-up",

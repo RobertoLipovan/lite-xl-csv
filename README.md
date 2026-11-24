@@ -2,6 +2,7 @@
 
 Open CSV and TSV files as a grid of editable cells in Lite XL. The grid and the
 text tab share the same document, including its undo history and unsaved changes.
+Each column keeps the same color across rows and in both views.
 
 ## Install
 
@@ -15,8 +16,9 @@ Requires Lite XL 2.1 with plugin API version 3.
 ## Use
 
 1. Open a **.csv** or **.tsv** file normally.
-2. Open the command palette (**Ctrl+Shift+P**, or **Cmd+Shift+P** on macOS)
-   and choose **CSV: Open Table**.
+2. Click **Ver tabla** (View table) at the left of the status bar. Click
+   **Ver texto** (View text) to return to the file. The command palette also
+   offers **CSV: Open Table** and **CSV: Open Source**.
 3. Click a cell or select it with the arrow keys. Double-click it, or press
    **Enter** or **F2**, to edit. Press **Enter** to apply the edit or **Esc** to cancel.
 4. Save and undo with the usual editor shortcuts.

@@ -65,6 +65,32 @@ function csv.detect(text, preferred)
   return best
 end
 
+-- A physical line can intersect a field whose quoted value spans several lines.
+function csv.line_fields(rows, first, after)
+  local low, high = 1, #rows + 1
+  while low < high do
+    local middle = (low + high) // 2
+    local row = rows[middle]
+    if row[#row].after <= first then
+      low = middle + 1
+    else
+      high = middle
+    end
+  end
+
+  local row = rows[low] or {}
+  local column = 0
+  return function()
+    while true do
+      column = column + 1
+      local field = row[column]
+      if not field or field.first >= after then return end
+      local start, stop = math.max(first, field.first), math.min(after, field.after)
+      if start < stop then return column, start, stop end
+    end
+  end
+end
+
 function csv.encode(value, separator, quoted)
   if quoted or value:find(separator, 1, true) or value:find('["\r\n]') then
     return '"' .. value:gsub('"', '""') .. '"'
